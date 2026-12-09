@@ -30,6 +30,7 @@ dist-ssr
 *.pem
 *.key
 
-# Local developer notes & exported test reports
+# Local developer notes, skills & exported test reports
 README.dev.md
+skills/
 *.pdf
