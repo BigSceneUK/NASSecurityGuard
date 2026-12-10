@@ -1,6 +1,6 @@
 [package]
 name = "nassecurityguard"
-version = "0.1.0"
+version = "0.1.1"
 description = "Desktop security auditing tool for Synology NAS and Docker over SSH"
 authors = ["NAS Security Guard Contributors"]
 license = "MIT"

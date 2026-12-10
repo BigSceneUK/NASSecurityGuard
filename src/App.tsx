@@ -475,6 +475,7 @@ export function App() {
   const [busy, setBusy] = useState<boolean>(false);
   const [aiBusy, setAiBusy] = useState<boolean>(false);
   const [aiProgress, setAiProgress] = useState<string>("");
+  const auditCancelledRef = useRef<boolean>(false);
   const [elapsedSec, setElapsedSec] = useState<number>(0);
   const [activeTab, setActiveTab] = useState<"findings" | "assistant" | "logs">("findings");
 
@@ -797,6 +798,7 @@ export function App() {
   }, [busy, aiBusy]);
 
   const handleStopAi = async () => {
+    auditCancelledRef.current = true;
     try {
       await invoke<boolean>("cancel_ai_analysis");
       setAiProgress("Stopping AI process...");
@@ -984,6 +986,7 @@ export function App() {
   const handleTestConnection = async () => {
     setErrorMsg("");
     setStatusMsg("Testing SSH + sudo connection...");
+    auditCancelledRef.current = false;
     setBusy(true);
     try {
       const info = await invoke<ConnectionInfo>("test_nas_connection", {
@@ -1047,6 +1050,7 @@ export function App() {
     }
 
     setErrorMsg("");
+    auditCancelledRef.current = false;
     setBusy(true);
     setFixResults({});
     setCheckedFixes({});
@@ -1120,17 +1124,6 @@ export function App() {
       setStatusMsg(
         `2/2 Analyzing findings with ${selectedBackend}${selectedModel ? ` (${selectedModel})` : ""}...`
       );
-      const combinedLogs = probeResults
-        .map((p) => `### CATEGORY: ${p.category}\n${p.output}`)
-        .join("\n\n");
-
-      const selectedCategoryChecklist = selectedAvailableCategories
-        .map((catId) => {
-          const cat = RISK_CATEGORIES.find((c) => c.id === catId);
-          return cat ? `- ${cat.id} (${cat.label}): ${cat.checkFocus}` : `- ${catId}`;
-        })
-        .join("\n");
-
       const customCheckSection =
         activeCustomLabels.length > 0
           ? `\nADDITIONAL CUSTOM CHECKS REQUESTED BY USER (evaluate each one explicitly and include findings or an "Info" status item for each):\n${activeCustomLabels
@@ -1160,7 +1153,12 @@ export function App() {
         ? `- "fix_command": safe, non-destructive shell command (run as root via sudo) to fix it automatically, OR null if it requires manual DSM UI action, router change, or password/secret rotation (NEVER include file deletion commands like rm/unlink)`
         : `- "fix_command": null (Admin/sudo rights are disabled in user Settings; provide manual_ui_step instead)`;
 
-      const aiPrompt = `You are a ${activeBrand.systemContext} security auditor.
+      const buildAuditPrompt = (
+        batchAllowedCategories: string[],
+        batchChecklist: string,
+        batchCustomSection: string,
+        batchLogs: string
+      ) => `You are a ${activeBrand.systemContext} security auditor.
 Analyze the following read-only audit output from ${modeNote} and return a single JSON object inside a \`\`\`json ... \`\`\` code block with this exact shape:
 {
   "findings": [ ... ],
@@ -1170,7 +1168,7 @@ Analyze the following read-only audit output from ${modeNote} and return a singl
 Each item in "findings" MUST have:
 - "id": short unique string (e.g., "fix-1")
 - "severity": "Critical" | "High" | "Medium" | "Low" | "Info"
-- "category": one of ${allowedCategories.join(", ")}
+- "category": one of ${batchAllowedCategories.join(", ")}
 - "title": concise issue title
 - "evidence": exact file path, port, or process observed
 - "evidence_quote": REQUIRED exact verbatim line or snippet copied directly from AUDIT OUTPUT above (do NOT paraphrase or invent)
@@ -1189,8 +1187,8 @@ In "attack_chains", list 0 to 4 realistic multi-step attack paths ONLY if two or
 ${reasoningPromptNote}
 
 SELECTED RISK CATEGORIES TO AUDIT (MANDATORY: emit at least one JSON item for EVERY category below so the user gets a status report for each area — if a category is healthy with no risks found, return a severity "Info" item summarizing what was checked and confirming it is healthy, with "fix_command": null and "manual_ui_step": null):
-${selectedCategoryChecklist}
-${customCheckSection}
+${batchChecklist}
+${batchCustomSection}
 ACCURACY & FALSE-POSITIVE RULES:
 1. Do NOT report a container as "running as root" solely because "User=" is empty in "docker inspect":
    - Check "SecOpt=", "DOCKER RUNNING PROCESS UIDS (docker top)", and "DOCKER NON-ROOT UID/GID ENV VARS".
@@ -1232,29 +1230,138 @@ ACCURACY & FALSE-POSITIVE RULES:
    - NEVER flag a port as an exposed, unauthenticated, or anonymous web service solely because 127.0.0.1:<port> responds with HTTP 200. Only flag web endpoints that are actually listening on a non-loopback interface ("NON_LOOPBACK_PORT") or exposed via a Reverse Proxy rule without authentication/ACL.
 
 AUDIT OUTPUT:
-${combinedLogs}`;
+${batchLogs}`;
+
+      // Split allowedCategories into focused batches of up to 3 categories so large multi-category
+      // audits do not suffer from context dilution or single-response JSON output compression.
+      const CATEGORY_BATCH_SIZE = 3;
+      const categoryBatches: string[][] = [];
+      for (let i = 0; i < allowedCategories.length; i += CATEGORY_BATCH_SIZE) {
+        categoryBatches.push(allowedCategories.slice(i, i + CATEGORY_BATCH_SIZE));
+      }
+      if (categoryBatches.length === 0) {
+        categoryBatches.push(allowedCategories);
+      }
 
       setAiBusy(true);
-      setAiProgress(`Sending probe logs to ${selectedBackend}...`);
-      const res = await invoke<{ text: string; conversation_id: string | null }>(
-        "run_ai_analysis",
-        {
-          request: {
-            backend_id: selectedBackend,
-            custom_program: customCliPath || null,
-            model: selectedModel,
-            effort: activeBackendInfo?.supports_effort ? effort : null,
-            conversation_id: null,
-            prompt: aiPrompt,
-            screenshot_paths: [],
-          },
-        }
+      const totalBatches = categoryBatches.length;
+      const batchOutputs: {
+        rawText: string;
+        findings: SecurityFinding[];
+        chains: AttackChain[];
+        conversationId: string | null;
+      }[] = new Array(totalBatches);
+
+      let completedBatches = 0;
+      let nextBatchIndex = 0;
+      const concurrency = Math.min(2, totalBatches);
+
+      setAiProgress(
+        totalBatches === 1
+          ? `Sending probe logs to ${selectedBackend}...`
+          : `Analyzing ${totalBatches} focused category batches with ${selectedBackend} (0/${totalBatches} done)...`
       );
 
-      if (res.conversation_id) setConversationId(res.conversation_id);
-      setRawAiReport(res.text);
-      const parsed = extractJsonFindings(res.text, combinedLogs);
-      const parsedChains = extractAttackChains(res.text, parsed);
+      const runBatchWorker = async () => {
+        while (true) {
+          if (auditCancelledRef.current) return;
+          const idx = nextBatchIndex++;
+          if (idx >= totalBatches) return;
+
+          const batchCats = categoryBatches[idx];
+          const batchSet = new Set(batchCats);
+          const batchProbes = probeResults.filter((p) => batchSet.has(p.category));
+          const effectiveProbes = batchProbes.length > 0 ? batchProbes : probeResults;
+          const batchLogs = effectiveProbes
+            .map((p) => `### CATEGORY: ${p.category}\n${p.output}`)
+            .join("\n\n");
+          const batchChecklist = batchCats
+            .filter((catId) => catId !== "custom")
+            .map((catId) => {
+              const cat = RISK_CATEGORIES.find((c) => c.id === catId);
+              return cat ? `- ${cat.id} (${cat.label}): ${cat.checkFocus}` : `- ${catId}`;
+            })
+            .join("\n");
+          const batchCustomSection = batchCats.includes("custom") ? customCheckSection : "";
+          const batchPrompt = buildAuditPrompt(
+            batchCats,
+            batchChecklist || (batchCustomSection ? "- custom: Evaluate requested custom checks below." : ""),
+            batchCustomSection,
+            batchLogs
+          );
+
+          const res = await invoke<{ text: string; conversation_id: string | null }>(
+            "run_ai_analysis",
+            {
+              request: {
+                backend_id: selectedBackend,
+                custom_program: customCliPath || null,
+                model: selectedModel,
+                effort: activeBackendInfo?.supports_effort ? effort : null,
+                conversation_id: null,
+                prompt: batchPrompt,
+                screenshot_paths: [],
+              },
+            }
+          );
+
+          if (auditCancelledRef.current) return;
+          const batchFindings = extractJsonFindings(res.text, batchLogs);
+          const batchChains = extractAttackChains(res.text, batchFindings);
+          batchOutputs[idx] = {
+            rawText: res.text,
+            findings: batchFindings,
+            chains: batchChains,
+            conversationId: res.conversation_id,
+          };
+
+          completedBatches += 1;
+          if (totalBatches > 1) {
+            setAiProgress(
+              `Analyzing ${totalBatches} focused category batches with ${selectedBackend} (${completedBatches}/${totalBatches} done)...`
+            );
+          }
+        }
+      };
+
+      await Promise.all(Array.from({ length: concurrency }, () => runBatchWorker()));
+      if (auditCancelledRef.current) {
+        throw new Error("Analysis cancelled by user.");
+      }
+
+      const parsed: SecurityFinding[] = [];
+      const parsedChains: AttackChain[] = [];
+      const rawSegments: string[] = [];
+      let lastConvId: string | null = null;
+      let globalFixCounter = 1;
+
+      for (let i = 0; i < totalBatches; i++) {
+        const out = batchOutputs[i];
+        if (!out) continue;
+        if (out.conversationId) lastConvId = out.conversationId;
+        rawSegments.push(
+          totalBatches > 1
+            ? `=== BATCH ${i + 1}/${totalBatches}: ${categoryBatches[i].join(", ")} ===\n${out.rawText}`
+            : out.rawText
+        );
+        const idMap = new Map<string, string>();
+        for (const f of out.findings) {
+          const newId = `fix-${globalFixCounter++}`;
+          idMap.set(f.id, newId);
+          parsed.push({ ...f, id: newId });
+        }
+        for (const c of out.chains) {
+          const remappedIds = (c.finding_ids ?? [])
+            .map((oldId) => idMap.get(oldId) ?? oldId)
+            .filter((fid) => parsed.some((pf) => pf.id === fid));
+          if (remappedIds.length >= 2) {
+            parsedChains.push({ ...c, finding_ids: remappedIds });
+          }
+        }
+      }
+
+      if (lastConvId) setConversationId(lastConvId);
+      setRawAiReport(rawSegments.join("\n\n"));
       setFindings(parsed);
       setAttackChains(parsedChains);
       const defaultChecked: Record<string, boolean> = {};
@@ -1263,7 +1370,9 @@ ${combinedLogs}`;
         if (f.fix_command && (f.severity === "Critical" || f.severity === "High")) {
           defaultChecked[f.id] = true;
         }
-        defaultAiChecked[f.id] = true;
+        if (f.severity !== "Low" && f.severity !== "Info") {
+          defaultAiChecked[f.id] = true;
+        }
       }
       setCheckedFixes(defaultChecked);
       setCheckedAiFixes(defaultAiChecked);
@@ -1674,6 +1783,7 @@ Continue fixing/verifying "${finding.title}". Return ONLY \`\`\`json ... \`\`\` 
     }
 
     setErrorMsg("");
+    auditCancelledRef.current = false;
     setBusy(true);
     setStatusMsg(`Applying ${toRun.length} approved fix(es) via SSH...`);
     try {
@@ -2018,6 +2128,7 @@ ${combinedLogs}`;
       setChatInput("");
       setPendingScreenshots([]);
     }
+    auditCancelledRef.current = false;
     setBusy(true);
     setAiBusy(true);
     setAiProgress(`Starting ${selectedBackend}...`);

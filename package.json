@@ -1,7 +1,7 @@
 {
   "name": "nassecurityguard",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Desktop security auditing tool for Synology NAS and Docker over SSH",
   "license": "MIT",
   "type": "module",
