@@ -476,6 +476,7 @@ export function App() {
   const [aiBusy, setAiBusy] = useState<boolean>(false);
   const [aiProgress, setAiProgress] = useState<string>("");
   const auditCancelledRef = useRef<boolean>(false);
+  const multiBatchAuditActiveRef = useRef<boolean>(false);
   const [elapsedSec, setElapsedSec] = useState<number>(0);
   const [activeTab, setActiveTab] = useState<"findings" | "assistant" | "logs">("findings");
 
@@ -775,6 +776,7 @@ export function App() {
   useEffect(() => {
     let unlisten: (() => void) | undefined;
     listen<string>("ai-progress", (event) => {
+      if (multiBatchAuditActiveRef.current) return;
       if (typeof event.payload === "string" && event.payload.trim()) {
         setAiProgress(event.payload);
       }
@@ -1232,9 +1234,9 @@ ACCURACY & FALSE-POSITIVE RULES:
 AUDIT OUTPUT:
 ${batchLogs}`;
 
-      // Split allowedCategories into focused batches of up to 3 categories so large multi-category
-      // audits do not suffer from context dilution or single-response JSON output compression.
-      const CATEGORY_BATCH_SIZE = 3;
+      // Analyze 1 category per AI call so every category gets full context attention
+      // and its own JSON output budget without cross-category compression.
+      const CATEGORY_BATCH_SIZE = 1;
       const categoryBatches: string[][] = [];
       for (let i = 0; i < allowedCategories.length; i += CATEGORY_BATCH_SIZE) {
         categoryBatches.push(allowedCategories.slice(i, i + CATEGORY_BATCH_SIZE));
@@ -1245,6 +1247,7 @@ ${batchLogs}`;
 
       setAiBusy(true);
       const totalBatches = categoryBatches.length;
+      multiBatchAuditActiveRef.current = totalBatches > 1;
       const batchOutputs: {
         rawText: string;
         findings: SecurityFinding[];
@@ -1254,13 +1257,28 @@ ${batchLogs}`;
 
       let completedBatches = 0;
       let nextBatchIndex = 0;
-      const concurrency = Math.min(2, totalBatches);
+      const concurrency = Math.min(3, totalBatches);
+      const activeLabels = new Set<string>();
 
-      setAiProgress(
-        totalBatches === 1
-          ? `Sending probe logs to ${selectedBackend}...`
-          : `Analyzing ${totalBatches} focused category batches with ${selectedBackend} (0/${totalBatches} done)...`
-      );
+      const getCategoryLabel = (catId: string) =>
+        catId === "custom"
+          ? "Custom Checks"
+          : RISK_CATEGORIES.find((c) => c.id === catId)?.label ?? catId;
+
+      const updateBatchProgress = () => {
+        if (totalBatches === 1) {
+          setAiProgress(`Analyzing ${getCategoryLabel(categoryBatches[0][0] ?? "")} with ${selectedBackend}...`);
+          return;
+        }
+        const activeStr = Array.from(activeLabels).join(", ");
+        setAiProgress(
+          activeStr
+            ? `Analyzing ${totalBatches} categories (${completedBatches}/${totalBatches} done) — processing: ${activeStr}`
+            : `Analyzing ${totalBatches} categories (${completedBatches}/${totalBatches} done)...`
+        );
+      };
+
+      updateBatchProgress();
 
       const runBatchWorker = async () => {
         while (true) {
@@ -1269,62 +1287,72 @@ ${batchLogs}`;
           if (idx >= totalBatches) return;
 
           const batchCats = categoryBatches[idx];
-          const batchSet = new Set(batchCats);
-          const batchProbes = probeResults.filter((p) => batchSet.has(p.category));
-          const effectiveProbes = batchProbes.length > 0 ? batchProbes : probeResults;
-          const batchLogs = effectiveProbes
-            .map((p) => `### CATEGORY: ${p.category}\n${p.output}`)
-            .join("\n\n");
-          const batchChecklist = batchCats
-            .filter((catId) => catId !== "custom")
-            .map((catId) => {
-              const cat = RISK_CATEGORIES.find((c) => c.id === catId);
-              return cat ? `- ${cat.id} (${cat.label}): ${cat.checkFocus}` : `- ${catId}`;
-            })
-            .join("\n");
-          const batchCustomSection = batchCats.includes("custom") ? customCheckSection : "";
-          const batchPrompt = buildAuditPrompt(
-            batchCats,
-            batchChecklist || (batchCustomSection ? "- custom: Evaluate requested custom checks below." : ""),
-            batchCustomSection,
-            batchLogs
-          );
+          const batchLabel = batchCats.map(getCategoryLabel).join(", ");
+          activeLabels.add(batchLabel);
+          updateBatchProgress();
 
-          const res = await invoke<{ text: string; conversation_id: string | null }>(
-            "run_ai_analysis",
-            {
-              request: {
-                backend_id: selectedBackend,
-                custom_program: customCliPath || null,
-                model: selectedModel,
-                effort: activeBackendInfo?.supports_effort ? effort : null,
-                conversation_id: null,
-                prompt: batchPrompt,
-                screenshot_paths: [],
-              },
-            }
-          );
-
-          if (auditCancelledRef.current) return;
-          const batchFindings = extractJsonFindings(res.text, batchLogs);
-          const batchChains = extractAttackChains(res.text, batchFindings);
-          batchOutputs[idx] = {
-            rawText: res.text,
-            findings: batchFindings,
-            chains: batchChains,
-            conversationId: res.conversation_id,
-          };
-
-          completedBatches += 1;
-          if (totalBatches > 1) {
-            setAiProgress(
-              `Analyzing ${totalBatches} focused category batches with ${selectedBackend} (${completedBatches}/${totalBatches} done)...`
+          try {
+            const batchSet = new Set(batchCats);
+            const batchProbes = probeResults.filter((p) => batchSet.has(p.category));
+            const effectiveProbes = batchProbes.length > 0 ? batchProbes : probeResults;
+            const batchLogs = effectiveProbes
+              .map((p) => `### CATEGORY: ${p.category}\n${p.output}`)
+              .join("\n\n");
+            const batchChecklist = batchCats
+              .filter((catId) => catId !== "custom")
+              .map((catId) => {
+                const cat = RISK_CATEGORIES.find((c) => c.id === catId);
+                return cat ? `- ${cat.id} (${cat.label}): ${cat.checkFocus}` : `- ${catId}`;
+              })
+              .join("\n");
+            const batchCustomSection = batchCats.includes("custom") ? customCheckSection : "";
+            const batchPrompt = buildAuditPrompt(
+              batchCats,
+              batchChecklist || (batchCustomSection ? "- custom: Evaluate requested custom checks below." : ""),
+              batchCustomSection,
+              batchLogs
             );
+
+            const res = await invoke<{ text: string; conversation_id: string | null }>(
+              "run_ai_analysis",
+              {
+                request: {
+                  backend_id: selectedBackend,
+                  custom_program: customCliPath || null,
+                  model: selectedModel,
+                  effort: activeBackendInfo?.supports_effort ? effort : null,
+                  conversation_id: null,
+                  prompt: batchPrompt,
+                  screenshot_paths: [],
+                },
+              }
+            );
+
+            if (auditCancelledRef.current) return;
+            const batchFindings = extractJsonFindings(res.text, batchLogs);
+            const batchChains = extractAttackChains(res.text, batchFindings);
+            batchOutputs[idx] = {
+              rawText: res.text,
+              findings: batchFindings,
+              chains: batchChains,
+              conversationId: res.conversation_id,
+            };
+
+            completedBatches += 1;
+          } finally {
+            activeLabels.delete(batchLabel);
+            if (!auditCancelledRef.current) {
+              updateBatchProgress();
+            }
           }
         }
       };
 
-      await Promise.all(Array.from({ length: concurrency }, () => runBatchWorker()));
+      try {
+        await Promise.all(Array.from({ length: concurrency }, () => runBatchWorker()));
+      } finally {
+        multiBatchAuditActiveRef.current = false;
+      }
       if (auditCancelledRef.current) {
         throw new Error("Analysis cancelled by user.");
       }
