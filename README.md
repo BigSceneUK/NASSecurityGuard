@@ -7,6 +7,8 @@ A desktop application (Tauri 2 + React + TypeScript + Rust) for auditing Synolog
 
 [!["Buy Me A Coffee"](https://www.buymeacoffee.com/assets/img/custom_images/orange_img.png)](https://www.buymeacoffee.com/bigsceneuk)
 
+![NAS Security Guard Screenshot](resource/screen03.jpeg)
+
 > [!WARNING]
 > **Security, Admin Privilege & Disclaimer Notice**
 > This tool connects to your NAS over SSH with **administrative (`sudo`) privileges** and can use a local AI CLI to inspect configurations and propose or execute remediation commands.
