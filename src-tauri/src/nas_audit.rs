@@ -557,10 +557,15 @@ for line in perm_issues[:40]:
 if not exposed_dirs and not perm_issues:
     print(f"FACT: WEB_ACCESS_PERMS_AND_INDEXING_OK (checked_roots={len(web_roots)}, files={checked_entries})")
 PY
-echo "=== LOCAL WEB PORT ANON PROBES ==="
+echo "=== NON-LOOPBACK WEB PORT ANON PROBES ==="
+SOCKETS=$(ss -tuln 2>/dev/null || netstat -tuln 2>/dev/null)
 for p in 5000 8005 8006 8069 8084 9000 9001 9002 9003 3199 3456 4292 5471; do
-  code=$(curl -sk -o /dev/null -w "%{http_code}" --max-time 2 http://127.0.0.1:$p/ 2>/dev/null || echo "ERR")
-  [ "$code" != "000" ] && echo "127.0.0.1:$p -> HTTP $code"
+  if echo "$SOCKETS" | grep -E ":$p\b" | grep -qvE "127\.0\.0\.1:|::1:"; then
+    code=$(curl -sk -o /dev/null -w "%{http_code}" --max-time 2 http://127.0.0.1:$p/ 2>/dev/null || echo "ERR")
+    [ "$code" != "000" ] && echo "NON_LOOPBACK_PORT:$p -> HTTP $code (check firewall/reverse-proxy/auth)"
+  elif echo "$SOCKETS" | grep -qE "(127\.0\.0\.1|::1):$p\b"; then
+    echo "FACT: 127.0.0.1:$p is LOOPBACK_ONLY (not reachable from LAN/WAN)"
+  fi
 done
 "#,
         ),

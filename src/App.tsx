@@ -1227,6 +1227,9 @@ ACCURACY & FALSE-POSITIVE RULES:
    - Static web files should be 644 (read-only for web server/visitors, not world-writable, not executable) and directories 755, owned by the non-root site maintainer with group "users" (avoid leftover numeric UIDs/GIDs such as GID 20 or root:root on site subfolders).
    - If Apache "Options Indexes" or Nginx "autoindex on" exposes directory listings on subfolders lacking index.html/index.php (e.g., assets/), recommend adding "Options -Indexes" in .htaccess (chmod 644) or disabling autoindex.
    - If "FACT: WEB_ACCESS_PERMS_AND_INDEXING_OK" or "FACT: WEB_FOLDER_OWNERSHIP_AND_PERMISSIONS_OK" is present, do NOT invent web permission issues.
+13. Loopback-Only Services (127.0.0.1 / ::1):
+   - Services bound exclusively to 127.0.0.1 or ::1 (marked "LOOPBACK_ONLY") are NOT reachable from the LAN or internet (e.g., Docker containers fronted by Synology Reverse Proxy). Responding on 127.0.0.1 is expected and is NOT a security risk.
+   - NEVER flag a port as an exposed, unauthenticated, or anonymous web service solely because 127.0.0.1:<port> responds with HTTP 200. Only flag web endpoints that are actually listening on a non-loopback interface ("NON_LOOPBACK_PORT") or exposed via a Reverse Proxy rule without authentication/ACL.
 
 AUDIT OUTPUT:
 ${combinedLogs}`;
