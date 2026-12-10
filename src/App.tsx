@@ -38,6 +38,7 @@ import {
   ChevronDown,
   ThumbsUp,
   Star,
+  Coffee,
   Globe,
   PlayCircle,
   ExternalLink,
@@ -70,6 +71,7 @@ import "./App.css";
 const OFFICIAL_WEBSITE_URL = "https://bigscene.uk/NASSecurityGuard/";
 const YOUTUBE_GUIDE_URL = "https://youtu.be/yMb0R_kNuWE";
 const GITHUB_REPO_URL = "https://github.com/BigSceneUK/NASSecurityGuard";
+const BUY_ME_A_COFFEE_URL = "https://buymeacoffee.com/bigsceneuk";
 
 function openExternalUrl(url: string) {
   openUrl(url).catch(() => {
@@ -2149,6 +2151,16 @@ ${combinedLogs}`;
               title="Star NAS Security Guard on GitHub"
             >
               <Star size={15} /> Star
+            </button>
+
+            <button
+              type="button"
+              className="secondary-btn settings-open-btn coffee-support-btn"
+              onClick={() => openExternalUrl(BUY_ME_A_COFFEE_URL)}
+              title="Buy Me a Coffee"
+              aria-label="Buy Me a Coffee"
+            >
+              <Coffee size={15} />
             </button>
 
             <button
