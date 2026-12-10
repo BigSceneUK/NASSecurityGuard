@@ -1,5 +1,12 @@
 # NAS Security Guard
 
+A desktop application (Tauri 2 + React + TypeScript + Rust) for auditing Synology NAS and Docker security over SSH and analyzing findings with a local AI CLI (**Antigravity CLI (`agy`)**, **Gemini CLI (`gemini`)**, or **Claude Code (`claude`)**).
+
+- Official Website: [bigscene.uk/NASSecurityGuard](https://bigscene.uk/NASSecurityGuard/)
+- Latest Releases: [GitHub Releases](https://github.com/BigSceneUK/NASSecurityGuard/releases)
+
+[!["Buy Me A Coffee"](https://www.buymeacoffee.com/assets/img/custom_images/orange_img.png)](https://www.buymeacoffee.com/bigsceneuk)
+
 > [!WARNING]
 > **Security, Admin Privilege & Disclaimer Notice**
 > This tool connects to your NAS over SSH with **administrative (`sudo`) privileges** and can use a local AI CLI to inspect configurations and propose or execute remediation commands.
@@ -7,8 +14,6 @@
 > - **Always confirm AI actions:** Never allow an AI to execute any command or change on your NAS without reviewing and explicitly confirming what it will do first.
 > - **Use at your own risk:** The authors and contributors take **no responsibility or liability** for any actions performed by the AI or any changes made to your system.
 > - **AI-dependent results:** The quality, accuracy, and completeness of the inspection results and recommendations depend directly on the capabilities of the AI CLI and model you use.
-
-A desktop application (Tauri 2 + React + TypeScript + Rust) for auditing Synology NAS and Docker security over SSH and analyzing findings with a local AI CLI (**Antigravity CLI (`agy`)**, **Gemini CLI (`gemini`)**, or **Claude Code (`claude`)**).
 
 ## Prerequisites
 
@@ -104,5 +109,5 @@ npm run tauri build
 
 If you find this project useful, you can support its development here:
 
-[![Buy Me A Coffee](https://img.shields.io/badge/Buy%20Me%20A%20Coffee-bigsceneuk-FFDD00?style=flat&logo=buy-me-a-coffee&logoColor=black)](https://buymeacoffee.com/bigsceneuk)
+[!["Buy Me A Coffee"](https://www.buymeacoffee.com/assets/img/custom_images/orange_img.png)](https://www.buymeacoffee.com/bigsceneuk)
 
