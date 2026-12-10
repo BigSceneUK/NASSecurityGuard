@@ -3,7 +3,6 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getVersion } from "@tauri-apps/api/app";
 import {
-  Shield,
   ShieldAlert,
   Server,
   KeyRound,
@@ -2060,7 +2059,7 @@ ${combinedLogs}`;
       <header className="topbar">
         <div className="topbar-top-row">
           <div className="brand">
-            <Shield size={22} className="brand-icon" />
+            <img src="/logo.png" alt="NAS Security Guard" className="brand-logo" />
             <div>
               <h1>NAS Security Guard</h1>
               <span className="subtitle">Multi-NAS Audit &amp; Remediation powered by Antigravity CLI</span>

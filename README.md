@@ -99,3 +99,10 @@ npm run tauri build
 - **Tested:** Synology **DSM 7** (some probes—such as Snapshot Replication under `/volume*/@sharesnap` and Hyper Backup config under `/usr/syno/etc/packages/HyperBackup/synobackup.conf`—are tailored to DSM 7 paths, with legacy fallbacks where known).
 - **Untested:** Earlier DSM versions (e.g., **DSM 6.x** or older) and non-Synology NAS platforms have **not** been tested. Some probe paths, service commands, or package config locations may differ or return empty output on untested versions.
 - **Contributions welcome:** If you test on DSM 6.x, another DSM minor release, or want to add support for another NAS brand (see `src/nasBrands.ts`), please open an issue or pull request with the exact paths/commands for your version.
+
+## Support
+
+If you find this project useful, you can support its development here:
+
+[![Buy Me A Coffee](https://img.shields.io/badge/Buy%20Me%20A%20Coffee-bigsceneuk-FFDD00?style=flat&logo=buy-me-a-coffee&logoColor=black)](https://buymeacoffee.com/bigsceneuk)
+

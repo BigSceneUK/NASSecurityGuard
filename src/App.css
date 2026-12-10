@@ -99,6 +99,14 @@ body {
   color: var(--accent);
 }
 
+.brand-logo {
+  width: 34px;
+  height: 34px;
+  border-radius: 8px;
+  object-fit: cover;
+  flex-shrink: 0;
+}
+
 .brand h1 {
   margin: 0;
   font-size: 19px;
