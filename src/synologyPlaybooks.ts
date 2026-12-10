@@ -21,12 +21,15 @@ const REVERSE_PROXY_WEB_PLAYBOOK = `Synology Reverse Proxy & Web Playbook:
 - After updating ReverseProxy.json (always make a .bak first), regenerate and reload nginx via:
   /usr/syno/bin/synow3tool --gen-all && nginx -t && nginx -s reload
 - Include WebSocket Upgrade/Connection headers and HSTS when adding HTTPS reverse proxy rules.
-- Web Station document roots live under /volume1/web/; never delete user app data without backing up first, and check for exposed .zip/.sql/.bak/.env/.git files.`;
+- Web Station document roots live under /volume1/web/; never delete user app data without backing up first, and check for exposed .zip/.sql/.bak/.env/.git files.
+- Prevent public directory listings on Apache VirtualHosts with "Options Indexes" by adding "Options -Indexes" to .htaccess (chmod 644) or disabling autoindex in Nginx.
+- Web-accessible static files should be 644 (not world-writable, not executable) and directories 755, owned by the site user and group "users" (e.g. "chown -R <user>:users <site_dir>").`;
 
 const PERMISSIONS_SSH_PLAYBOOK = `Synology Users, SSH & Shares Playbook:
 - SSH daemon config is /etc/ssh/sshd_config. ALWAYS validate with "sshd -t" before reloading sshd, and NEVER disable the currently active auth method or lock out the active SSH port.
 - Note that DSM Control Panel ("Terminal & SNMP") can rewrite/manage SSH port settings on service restart or reboot; verify live listening ports with "ss -tulnp | grep sshd" and report if a DSM UI toggle is also needed.
-- Synology local accounts use "synouser" (e.g. "synouser --get admin"); SMB share guest settings are in /etc/samba/smb.share.conf and NFS exports in /etc/exports.`;
+- Synology local accounts use "synouser" (e.g. "synouser --get admin"); SMB share guest settings are in /etc/samba/smb.share.conf and NFS exports in /etc/exports.
+- For Web Station folders under /volume*/web, keep directories at 755 and static files at 644, owned by the non-root site user with group "users" (fix leftover numeric GIDs with "chgrp -R users <dir>" and root-owned site folders with "chown <user>:users <dir>"). Never leave web files world-writable (777/666).`;
 
 const PORTS_FIREWALL_PLAYBOOK = `Synology Ports & Firewall Playbook:
 - Check live sockets with "ss -tulnp" (or "netstat -tulnp") and firewall state with "synofirewall --info", "/usr/syno/etc/firewall.d/firewall_settings.json", "iptables -L INPUT -n -v", "iptables -L INPUT_FIREWALL -n -v", and "ip6tables -L INPUT_FIREWALL -n -v" (Synology DSM delegates INPUT filtering to custom chains like INPUT_FIREWALL, DOS_PROTECT, and VPN_SERVER_INPUT).

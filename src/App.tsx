@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getVersion } from "@tauri-apps/api/app";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import {
   ShieldAlert,
   Server,
@@ -35,6 +36,11 @@ import {
   EyeOff,
   HelpCircle,
   ChevronDown,
+  ThumbsUp,
+  Star,
+  Globe,
+  PlayCircle,
+  ExternalLink,
 } from "lucide-react";
 import type {
   AiBackendInfo,
@@ -61,6 +67,16 @@ import dsmSupportCenter2 from "./assets/dsm-support-center-2.jpg";
 import dsmSshTerminal from "./assets/dsm-ssh-terminal.jpg";
 import "./App.css";
 
+const OFFICIAL_WEBSITE_URL = "https://bigscene.uk/NASSecurityGuard/";
+const YOUTUBE_GUIDE_URL = "https://youtu.be/yMb0R_kNuWE";
+const GITHUB_REPO_URL = "https://github.com/BigSceneUK/NASSecurityGuard";
+
+function openExternalUrl(url: string) {
+  openUrl(url).catch(() => {
+    window.open(url, "_blank", "noopener,noreferrer");
+  });
+}
+
 const RISK_CATEGORIES: {
   id: string;
   label: string;
@@ -81,7 +97,7 @@ const RISK_CATEGORIES: {
     label: "Anonymous & Web Access",
     requirement: "none",
     checkFocus:
-      "Check Synology Reverse Proxy rules (HTTPS/exposure), exposed backups/archives/sensitive files in /volume1/web, and unauthenticated web endpoints.",
+      "Check Synology Reverse Proxy rules (HTTPS/exposure), exposed backups/archives/sensitive files in /volume1/web, Apache/Nginx directory browsing (Options Indexes / autoindex on without Options -Indexes), web-accessible file/folder permissions (world-writable or unreadable), and unauthenticated web endpoints.",
   },
   {
     id: "ports_firewall",
@@ -110,7 +126,7 @@ const RISK_CATEGORIES: {
     label: "Folder Permissions & Users",
     requirement: "ssh",
     checkFocus:
-      "Check sshd_config (PermitRootLogin, PasswordAuthentication, MaxAuthTries, port), default admin/guest account status, SMB guest access, and NFS exports.",
+      "Check sshd_config (PermitRootLogin, PasswordAuthentication, MaxAuthTries, port), default admin/guest account status, SMB guest access, NFS exports, and web folder/file permissions & ownership under /volume*/web and Web Station VirtualHost roots (644 files, 755 dirs, non-root owner, standard users group, no world-writable or leftover numeric UID/GID).",
   },
   {
     id: "packages_kernel",
@@ -1205,6 +1221,10 @@ ACCURACY & FALSE-POSITIVE RULES:
      * Port 587 (Submission): Open
      * Port 993 (IMAPS): Open
    - If a mail server is running and any of these ports (25, 465, 587, 993) are blocked or missing from the firewall allow list, report it and recommend adding them to the allow list.
+12. Web Station Folder Permissions & Directory Browsing (/volume*/web):
+   - Static web files should be 644 (read-only for web server/visitors, not world-writable, not executable) and directories 755, owned by the non-root site maintainer with group "users" (avoid leftover numeric UIDs/GIDs such as GID 20 or root:root on site subfolders).
+   - If Apache "Options Indexes" or Nginx "autoindex on" exposes directory listings on subfolders lacking index.html/index.php (e.g., assets/), recommend adding "Options -Indexes" in .htaccess (chmod 644) or disabling autoindex.
+   - If "FACT: WEB_ACCESS_PERMS_AND_INDEXING_OK" or "FACT: WEB_FOLDER_OWNERSHIP_AND_PERMISSIONS_OK" is present, do NOT invent web permission issues.
 
 AUDIT OUTPUT:
 ${combinedLogs}`;
@@ -1521,27 +1541,38 @@ Continue fixing/verifying "${finding.title}". Return ONLY \`\`\`json ... \`\`\` 
     setPendingAiFixWarning({ type: "single", finding });
   };
 
+  const eligibleFilteredFindings = useMemo(
+    () =>
+      filteredFindings.filter(
+        (f) =>
+          !fixResults[f.id]?.success &&
+          aiFixReports[f.id]?.status !== "applied" &&
+          !manualRecheckResults[f.id]?.resolved
+      ),
+    [filteredFindings, fixResults, aiFixReports, manualRecheckResults]
+  );
+
   const selectedAiTargets = useMemo(
     () =>
-      findings.filter(
-        (f) =>
-          checkedAiFixes[f.id] &&
-          aiFixReports[f.id]?.status !== "applied" &&
-          !fixingFindingIds[f.id]
+      eligibleFilteredFindings.filter(
+        (f) => checkedAiFixes[f.id] && !fixingFindingIds[f.id]
       ),
-    [findings, checkedAiFixes, aiFixReports, fixingFindingIds]
+    [eligibleFilteredFindings, checkedAiFixes, fixingFindingIds]
   );
 
   const allAiSelected =
-    findings.length > 0 && findings.every((f) => !!checkedAiFixes[f.id]);
+    eligibleFilteredFindings.length > 0 &&
+    eligibleFilteredFindings.every((f) => !!checkedAiFixes[f.id]);
 
   const toggleAllAiFixes = () => {
     const next = !allAiSelected;
-    const map: Record<string, boolean> = {};
-    for (const f of findings) {
-      map[f.id] = next;
-    }
-    setCheckedAiFixes(map);
+    setCheckedAiFixes((prev) => {
+      const map: Record<string, boolean> = { ...prev };
+      for (const f of eligibleFilteredFindings) {
+        map[f.id] = next;
+      }
+      return map;
+    });
   };
 
   const handleFixSelectedWithAi = () => {
@@ -2061,7 +2092,17 @@ ${combinedLogs}`;
           <div className="brand">
             <img src="/logo.png" alt="NAS Security Guard" className="brand-logo" />
             <div>
-              <h1>NAS Security Guard</h1>
+              <div className="brand-title-row">
+                <h1>NAS Security Guard</h1>
+                <button
+                  type="button"
+                  className="brand-site-link"
+                  onClick={() => openExternalUrl(OFFICIAL_WEBSITE_URL)}
+                  title="Visit Official Website (bigscene.uk/NASSecurityGuard)"
+                >
+                  <Globe size={12} /> bigscene.uk <ExternalLink size={10} />
+                </button>
+              </div>
               <span className="subtitle">Multi-NAS Audit &amp; Remediation powered by Antigravity CLI</span>
             </div>
           </div>
@@ -2090,6 +2131,25 @@ ${combinedLogs}`;
                 </button>
               </div>
             </div>
+
+            <button
+              type="button"
+              className="secondary-btn settings-open-btn youtube-thumbs-btn"
+              onClick={() => openExternalUrl(YOUTUBE_GUIDE_URL)}
+              title="Watch our YouTube guide & give it a thumbs up!"
+              aria-label="Watch YouTube support video"
+            >
+              <ThumbsUp size={15} />
+            </button>
+
+            <button
+              type="button"
+              className="secondary-btn settings-open-btn github-star-btn"
+              onClick={() => openExternalUrl(GITHUB_REPO_URL)}
+              title="Star NAS Security Guard on GitHub"
+            >
+              <Star size={15} /> Star
+            </button>
 
             <button
               type="button"
@@ -3390,6 +3450,25 @@ ${combinedLogs}`;
             </div>
 
             <div className="modal-body">
+              <div className="help-video-banner">
+                <div className="help-video-info">
+                  <PlayCircle size={20} className="help-video-icon" />
+                  <div>
+                    <strong>Video Walkthrough &amp; Support</strong>
+                    <span className="help-video-sub">
+                      Watch our YouTube guide for setup &amp; security audit tips
+                    </span>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="secondary-btn help-video-btn"
+                  onClick={() => openExternalUrl(YOUTUBE_GUIDE_URL)}
+                >
+                  <ThumbsUp size={14} /> Watch on YouTube <ExternalLink size={12} />
+                </button>
+              </div>
+
               <div className="help-toolbar">
                 <div className="help-brand-picker">
                   <label htmlFor="help-nas-brand">NAS Brand</label>
@@ -3634,7 +3713,33 @@ type $env:USERPROFILE\\.ssh\\id_ed25519.pub | ssh -p 22 your-user@your-nas-ip "m
               )}
             </div>
 
-            <div className="modal-foot">
+            <div className="modal-foot help-modal-foot">
+              <div className="help-modal-links">
+                <button
+                  type="button"
+                  className="mini-btn"
+                  onClick={() => openExternalUrl(OFFICIAL_WEBSITE_URL)}
+                  title="Visit Official Website"
+                >
+                  <Globe size={13} /> Official Website
+                </button>
+                <button
+                  type="button"
+                  className="mini-btn"
+                  onClick={() => openExternalUrl(YOUTUBE_GUIDE_URL)}
+                  title="Watch YouTube Guide"
+                >
+                  <PlayCircle size={13} /> YouTube Guide
+                </button>
+                <button
+                  type="button"
+                  className="mini-btn"
+                  onClick={() => openExternalUrl(GITHUB_REPO_URL)}
+                  title="Star on GitHub"
+                >
+                  <Star size={13} /> Star on GitHub
+                </button>
+              </div>
               <button type="button" className="primary-btn" onClick={() => setShowHelpModal(false)}>
                 Done
               </button>

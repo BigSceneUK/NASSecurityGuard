@@ -425,6 +425,138 @@ echo "=== NGINX CONFIG TEST ==="
 nginx -t 2>&1 | tail -n 5 || true
 echo "=== WEB STATION ARCHIVES / SENSITIVE FILES ==="
 ls -la /volume1/web/ 2>/dev/null | grep -iE "\.zip$|\.tar|\.gz$|\.sql$|\.bak$|\.env|backup" || true
+echo "=== WEB SERVER DIRECTORY BROWSING & WEB FILE ACCESS ==="
+python3 - <<'PY'
+import glob, json, os, re, stat
+
+web_roots = set()
+for p in glob.glob("/volume*/web"):
+    if os.path.isdir(p):
+        web_roots.add(os.path.realpath(p))
+
+# Discover Apache DocumentRoots and Indexes directives
+apache_confs = sorted(
+    glob.glob("/usr/local/etc/apache24/sites-enabled/*.conf")
+    + glob.glob("/usr/local/etc/apache24/conf/*.conf")
+)
+indexes_enabled_roots = set()
+for cf in apache_confs:
+    try:
+        txt = open(cf, "r", errors="ignore").read()
+    except Exception:
+        continue
+    doc_roots = re.findall(r'(?im)^\s*DocumentRoot\s+"?([^"\s]+)"?', txt)
+    for dr in doc_roots:
+        if os.path.isdir(dr):
+            web_roots.add(os.path.realpath(dr))
+    # Check for Options containing Indexes (and not -Indexes)
+    has_indexes = False
+    for opt_line in re.findall(r'(?im)^\s*Options\s+([^\r\n#]+)', txt):
+        tokens = opt_line.split()
+        if any(t.lstrip("+").lower() == "indexes" for t in tokens if not t.startswith("-")):
+            has_indexes = True
+    if has_indexes:
+        print(f"APACHE_INDEXES_ENABLED: {cf} (DocumentRoots: {', '.join(doc_roots) or 'global'})")
+        for dr in doc_roots:
+            if os.path.isdir(dr):
+                indexes_enabled_roots.add(os.path.realpath(dr))
+
+# Discover nginx autoindex on
+for cf in sorted(
+    glob.glob("/usr/local/etc/nginx/conf.d*/*.conf")
+    + glob.glob("/usr/local/etc/nginx/sites-enabled/*")
+):
+    try:
+        txt = open(cf, "r", errors="ignore").read()
+        if re.search(r'(?im)^\s*autoindex\s+on\s*;', txt):
+            print(f"NGINX_AUTOINDEX_ON: {cf}")
+    except Exception:
+        pass
+
+# Discover Web Station VirtualHost roots
+for vh in ("/usr/syno/etc/packages/WebStation/VirtualHost.json", "/usr/syno/etc/www/VirtualHost.json"):
+    if os.path.isfile(vh):
+        try:
+            data = json.load(open(vh))
+            for _, v in (data.items() if isinstance(data, dict) else []):
+                if isinstance(v, dict) and v.get("root") and os.path.isdir(v["root"]):
+                    web_roots.add(os.path.realpath(v["root"]))
+        except Exception:
+            pass
+
+def has_disable_indexes_htaccess(dirpath, root):
+    cur = dirpath
+    while True:
+        ht = os.path.join(cur, ".htaccess")
+        if os.path.isfile(ht):
+            try:
+                txt = open(ht, "r", errors="ignore").read()
+                if re.search(r'(?i)\bOptions\b[^\r\n]*-Indexes\b', txt):
+                    return True
+            except Exception:
+                pass
+        if cur == root or os.path.dirname(cur) == cur:
+            break
+        cur = os.path.dirname(cur)
+    return False
+
+index_files = {"index.html", "index.htm", "index.php", "default.html", "default.htm"}
+exposed_dirs = []
+perm_issues = []
+checked_entries = 0
+
+for root in sorted(web_roots):
+    root_has_indexes = any(
+        root == ir or root.startswith(ir + os.sep) for ir in indexes_enabled_roots
+    )
+    for cur, dirs, files in os.walk(root, followlinks=False):
+        rel = os.path.relpath(cur, root)
+        depth = 0 if rel == "." else rel.count(os.sep) + 1
+        if depth > 3:
+            dirs[:] = []
+            continue
+        dirs[:] = [d for d in sorted(dirs) if not d.startswith(".git")]
+        try:
+            st = os.stat(cur)
+            mode = stat.S_IMODE(st.st_mode)
+            if mode & 0o002:
+                perm_issues.append(f"DIR_WORLD_WRITABLE {cur} mode={oct(mode)}")
+            elif not (mode & 0o005):
+                perm_issues.append(f"DIR_NO_WEB_TRAVERSE {cur} mode={oct(mode)}")
+        except Exception:
+            pass
+
+        lower_files = {f.lower() for f in files}
+        if root_has_indexes and files and not (lower_files & index_files):
+            if not has_disable_indexes_htaccess(cur, root):
+                exposed_dirs.append(f"DIR_LISTING_RISK: {cur} ({len(files)} files, no index.*, no Options -Indexes)")
+
+        for fn in sorted(files):
+            checked_entries += 1
+            if checked_entries > 3000:
+                break
+            fp = os.path.join(cur, fn)
+            try:
+                st = os.lstat(fp)
+                if stat.S_ISLNK(st.st_mode):
+                    continue
+                mode = stat.S_IMODE(st.st_mode)
+                if mode & 0o002:
+                    perm_issues.append(f"FILE_WORLD_WRITABLE {fp} mode={oct(mode)}")
+                elif not (mode & 0o004):
+                    perm_issues.append(f"FILE_NO_OTHER_READ {fp} mode={oct(mode)}")
+            except Exception:
+                pass
+        if checked_entries > 3000:
+            break
+
+for line in exposed_dirs[:30]:
+    print(line)
+for line in perm_issues[:40]:
+    print(line)
+if not exposed_dirs and not perm_issues:
+    print(f"FACT: WEB_ACCESS_PERMS_AND_INDEXING_OK (checked_roots={len(web_roots)}, files={checked_entries})")
+PY
 echo "=== LOCAL WEB PORT ANON PROBES ==="
 for p in 5000 8005 8006 8069 8084 9000 9001 9002 9003 3199 3456 4292 5471; do
   code=$(curl -sk -o /dev/null -w "%{http_code}" --max-time 2 http://127.0.0.1:$p/ 2>/dev/null || echo "ERR")
@@ -444,6 +576,117 @@ echo "=== SMB GUEST FLAGS ==="
 grep -E "^\[|guest ok" /etc/samba/smb.share.conf 2>/dev/null | head -n 50
 echo "=== NFS EXPORTS ==="
 cat /etc/exports 2>/dev/null
+echo "=== WEB FOLDER & FILE PERMISSIONS & OWNERSHIP ==="
+python3 - <<'PY'
+import glob, grp, json, os, pwd, stat
+
+web_roots = set()
+for p in glob.glob("/volume*/web"):
+    if os.path.isdir(p):
+        web_roots.add(os.path.realpath(p))
+
+for vh in ("/usr/syno/etc/packages/WebStation/VirtualHost.json", "/usr/syno/etc/www/VirtualHost.json"):
+    if os.path.isfile(vh):
+        try:
+            data = json.load(open(vh))
+            for _, v in (data.items() if isinstance(data, dict) else []):
+                if isinstance(v, dict) and v.get("root") and os.path.isdir(v["root"]):
+                    web_roots.add(os.path.realpath(v["root"]))
+        except Exception:
+            pass
+
+static_exts = {
+    ".html", ".htm", ".css", ".js", ".mjs", ".png", ".jpg", ".jpeg",
+    ".gif", ".svg", ".webp", ".ico", ".json", ".txt", ".xml", ".pdf",
+    ".woff", ".woff2", ".ttf", ".eot", ".map",
+}
+standard_groups = {"users", "http", "administrators", "root"}
+
+def fmt_owner(st):
+    try:
+        u = pwd.getpwuid(st.st_uid).pw_name
+        u_unmapped = False
+    except KeyError:
+        u = str(st.st_uid)
+        u_unmapped = True
+    try:
+        g = grp.getgrgid(st.st_gid).gr_name
+        g_unmapped = False
+    except KeyError:
+        g = str(st.st_gid)
+        g_unmapped = True
+    return u, g, u_unmapped, g_unmapped
+
+if not web_roots:
+    print("(no /volume*/web or WebStation VirtualHost roots found)")
+else:
+    findings = []
+    checked = 0
+    for root in sorted(web_roots):
+        print(f"--- WEB_ROOT: {root} ---")
+        try:
+            for entry in sorted(os.listdir(root))[:40]:
+                ep = os.path.join(root, entry)
+                st = os.lstat(ep)
+                u, g, _, _ = fmt_owner(st)
+                kind = "d" if stat.S_ISDIR(st.st_mode) else "-"
+                print(f"  {kind} {oct(stat.S_IMODE(st.st_mode))} {u}:{g} {ep}")
+        except Exception as e:
+            print(f"  (unreadable root {root}: {e})")
+
+        for cur, dirs, files in os.walk(root, followlinks=False):
+            rel = os.path.relpath(cur, root)
+            depth = 0 if rel == "." else rel.count(os.sep) + 1
+            if depth > 4:
+                dirs[:] = []
+                continue
+            dirs[:] = [d for d in sorted(dirs) if d not in (".git", "node_modules")]
+
+            items = [(cur, True)] + [(os.path.join(cur, f), False) for f in sorted(files)]
+            for path, is_dir in items:
+                checked += 1
+                if checked > 3000:
+                    break
+                try:
+                    st = os.lstat(path)
+                except Exception:
+                    continue
+                if stat.S_ISLNK(st.st_mode):
+                    continue
+                mode = stat.S_IMODE(st.st_mode)
+                u, g, u_unmapped, g_unmapped = fmt_owner(st)
+                flags = []
+                if st.st_uid == 0 and path != root:
+                    flags.append("ROOT_OWNED")
+                if u_unmapped:
+                    flags.append(f"UNMAPPED_UID({u})")
+                if g_unmapped or g not in standard_groups:
+                    flags.append(f"NON_STANDARD_GROUP({g})")
+                if mode & 0o002:
+                    flags.append("WORLD_WRITABLE")
+                if mode & 0o020 and g == "users":
+                    flags.append("GROUP_WRITABLE_USERS")
+                if is_dir:
+                    if not (mode & 0o005):
+                        flags.append("DIR_NOT_WEB_READABLE")
+                else:
+                    if not (mode & 0o004):
+                        flags.append("FILE_NOT_WEB_READABLE")
+                    ext = os.path.splitext(path)[1].lower()
+                    if ext in static_exts and (mode & 0o111):
+                        flags.append("STATIC_FILE_EXECUTABLE")
+                if flags:
+                    findings.append(f"{path} | owner={u}:{g} | mode={oct(mode)} | flags={','.join(flags)}")
+            if checked > 3000:
+                break
+
+    if findings:
+        print(f"--- WEB_PERMISSION_ISSUES ({len(findings)} found, showing up to 50) ---")
+        for line in findings[:50]:
+            print(line)
+    else:
+        print(f"FACT: WEB_FOLDER_OWNERSHIP_AND_PERMISSIONS_OK (checked={checked})")
+PY
 "#,
         ),
         "secrets_leakage" => Some(
